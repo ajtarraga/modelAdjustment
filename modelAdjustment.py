@@ -1,111 +1,191 @@
-import numpy as np
-from numpy.polynomial.polynomial import Polynomial
-import matplotlib.pyplot as plt
 import json
+from pathlib import Path
+from typing import Dict, Tuple, Callable
+
+import numpy as np
+import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit
 
-# --- Load JSON file ---
-with open("data.json", "r") as f:
-    data = json.load(f)
 
-intranodeHeader=data["intranodeHeader"]
-intranodePayload=data["intranodePayload"]
-internodeHeader=data["internodeHeader"]
-internodePayload=data["internodePayload"]
-numNodes=data["numNodes"]
-print("Data loaded from JSON file:")
-print(f"{'Intra-node Header':<20} {'Intra-node Payload':<20} {'Inter-node Header':<20} {'Inter-node Payload':<20} {'Num Nodes':<20}")
-print(f"{intranodeHeader:<20} {intranodePayload:<20} {internodeHeader:<20} {internodePayload:<20} {numNodes:<20}")
-print("")
+# ---------- Data loading & preparation ----------
 
-# Access as list of [x, y] pairs
-pairs = data["data"]
-data = np.array(pairs)
+def load_json(path: str | Path) -> dict:
+    """Load the experiment settings and data from JSON."""
+    with open(path, "r") as f:
+        return json.load(f)
 
-# Separate B and R from the data array
-B = data[:, 0]
-R = data[:, 1]
-# Divide all the values by the numNodes
-R = R / numNodes
 
-# Quadratic fit
-coefs = np.polyfit(B, R, 2)
-print("Quadratic fit (a * B^2 + b * B + c) coefficients:")
-print("a=", coefs[0])
-print("b=", coefs[1])
-print("c=", coefs[2])
-print("Formula: R = {:.2f} * B^2 + {:.2f} * B + {:.2f}".format(coefs[0], coefs[1], coefs[2]))
-c = np.poly1d(coefs)
-R_fit = c(B)
-# Mean Squared Error (MSE)
-mse_cubic = np.mean((R - R_fit) ** 2)
-print("Mean Squared Error=", mse_cubic)
-print("")
-# Visualization
-plt.scatter(B, R, label='Original data', color='blue')
-plt.plot(B, R_fit, label='Quadratic fit', color='red')
+def extract_vectors(payload: dict) -> Tuple[np.ndarray, np.ndarray, float, float, float, float, int]:
+    """
+    Returns:
+        B (np.ndarray): x values
+        R (np.ndarray): y values (already normalized per node)
+        intranodeHeader, intranodePayload, internodeHeader, internodePayload, numNodes
+    """
+    intranodeHeader = payload["intranodeHeader"]
+    intranodePayload = payload["intranodePayload"]
+    internodeHeader = payload["internodeHeader"]
+    internodePayload = payload["internodePayload"]
+    numNodes = payload["numNodes"]
 
-# Linear fit
-coefs_linear = np.polyfit(B, R, 1)
-print("Linear fit (a * B + b) coefficients:")
-print("a=", coefs_linear[0])
-print("b=", coefs_linear[1])
-print("Formula: R = {:.2f} * B + {:.2f}".format(coefs_linear[0], coefs_linear[1]))
-R_fit_linear = np.polyval(coefs_linear, B)
-mse_linear = np.mean((R - R_fit_linear) ** 2)
-print("Mean Squared Error=", mse_linear)
-print("")
-plt.plot(B, R_fit_linear, label='Linear fit', color='green')
+    data = np.asarray(payload["data"], dtype=float)
+    if data.ndim != 2 or data.shape[1] != 2:
+        raise ValueError("Expected 'data' to be an array of [B, R] pairs.")
 
-# Cubic fit
-coefs_cubic = np.polyfit(B, R, 3)
-print("Cubic fit (a * B^3 + b * B^2 + c * B + d) coefficients:")
-print("a=", coefs_cubic[0])
-print("b=", coefs_cubic[1])
-print("c=", coefs_cubic[2])
-print("d=", coefs_cubic[3])
-print("Formula: R = {:.2f} * B^3 + {:.2f} * B^2 + {:.2f} * B + {:.2f}".format(coefs_cubic[0], coefs_cubic[1], coefs_cubic[2], coefs_cubic[3]))
-R_fit_cubic = np.polyval(coefs_cubic, B)
-mse_cubic = np.mean((R - R_fit_cubic) ** 2)
-print("Mean Squared Error=", mse_cubic)
-print("")
-plt.plot(B, R_fit_cubic, label='Cubic fit', color='purple')
+    B = data[:, 0]
+    R = data[:, 1] / numNodes  # normalize per node
+    return B, R, intranodeHeader, intranodePayload, internodeHeader, internodePayload, numNodes
 
-# Power-law fit
-def power_law_model(B, a):
-    return (a / ((intranodeHeader / intranodePayload + 1) / (internodeHeader / internodePayload + 1))) * B ** -1
-popt_power_law, pcov_power_law = curve_fit(power_law_model, B, R)
-print("Power-law fit (a / ((intranodeHeader / intranodePayload + 1) / (internodeHeader / internodePayload + 1))) * B^(-1)) coefficients:")
-print("a=", popt_power_law[0])
-print("Formula: R = {:.2f} / ((intranodeHeader / intranodePayload + 1) / (internodeHeader / internodePayload + 1))) * B^(-1)".format(popt_power_law[0]))
-R_fit_power_law = power_law_model(B, *popt_power_law)
-mse_power_law = np.mean((R - R_fit_power_law) ** 2)
-print("Mean Squared Error=", mse_power_law)
-print("")
-plt.plot(B, R_fit_power_law, label='Power-law fit', color='orange')
-plt.xlabel('B')
-plt.ylabel('R')
-plt.title('Model adjustment of data')
-plt.legend()
-plt.grid() 
 
-errors = {
-    'Quadratic': mse_cubic,
-    'Linear': mse_linear,
-    'Cubic': mse_cubic,
-    'Power-law': mse_power_law
-}
-print("\nCompare MSE:")
-for model, error in errors.items():
-    print(f"{model}: {error:.2f}")
-best_model = min(errors, key=errors.get)
-print(f"\nThe model that fits better is: **{best_model}** with MSE of {errors[best_model]:.2f}")
+def print_header(intra_h, intra_p, inter_h, inter_p, num_nodes) -> None:
+    """Pretty-print the loaded configuration."""
+    print("Data loaded from JSON file:\n")
+    print(f"{'Intra-node Header':<20} {'Intra-node Payload':<20} "
+          f"{'Inter-node Header':<20} {'Inter-node Payload':<20} {'Num Nodes':<20}")
+    print(f"{intra_h:<20} {intra_p:<20} {inter_h:<20} {inter_p:<20} {num_nodes:<20}\n")
 
-plt.title('Model adjustment of data')
-plt.ylabel('Throughput per node (Gbps)')
-plt.xlabel('Inter-node traffic (%)')
 
-# save in pdf and png with width=1920 and height=1080
-plt.savefig('model_adjustment.pdf', format='pdf', bbox_inches='tight')
-plt.savefig('model_adjustment.png', format='png', bbox_inches='tight')
-print("Plots saved as model_adjustment.pdf and model_adjustment.png")
+# ---------- Models & fitting ----------
+
+def fit_poly(B: np.ndarray, R: np.ndarray, deg: int) -> Tuple[np.ndarray, Callable[[np.ndarray], np.ndarray]]:
+    """Fit a polynomial of degree `deg` and return (coeffs, evaluator)."""
+    coeffs = np.polyfit(B, R, deg)
+    poly = np.poly1d(coeffs)
+    return coeffs, poly
+
+
+def power_law_factory(intra_h, intra_p, inter_h, inter_p) -> Callable[[np.ndarray, float], np.ndarray]:
+    """
+    Build the power-law model:
+        R = (a / ((intra_h / intra_p + 1) / (inter_h / inter_p + 1))) * B^(-1)
+    """
+    denom = (intra_h / intra_p + 1.0) / (inter_h / inter_p + 1.0)
+
+    def model(B: np.ndarray, a: float) -> np.ndarray:
+        return (a / denom) * np.power(B, -1.0)
+
+    return model
+
+
+def fit_power_law(B: np.ndarray, R: np.ndarray, model_fn: Callable) -> Tuple[np.ndarray, Callable[[np.ndarray], np.ndarray]]:
+    """Fit the provided power-law model (one-parameter a)."""
+    popt, _ = curve_fit(model_fn, B, R, maxfev=10000)
+    a = popt[0]
+
+    def evaluator(x: np.ndarray) -> np.ndarray:
+        return model_fn(x, a)
+
+    return np.array([a]), evaluator
+
+
+def mse(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    return float(np.mean((y_true - y_pred) ** 2))
+
+
+# ---------- Reporting ----------
+
+def describe_poly(name: str, coeffs: np.ndarray) -> str:
+    """Return a compact human-readable formula for polynomial fits."""
+    deg = len(coeffs) - 1
+    if deg == 1:
+        a, b = coeffs
+        return f"{name}: R = {a:.6g} * B + {b:.6g}"
+    if deg == 2:
+        a, b, c = coeffs
+        return f"{name}: R = {a:.6g} * B^2 + {b:.6g} * B + {c:.6g}"
+    if deg == 3:
+        a, b, c, d = coeffs
+        return f"{name}: R = {a:.6g} * B^3 + {b:.6g} * B^2 + {c:.6g} * B + {d:.6g}"
+    return f"{name}: degree {deg} polynomial"
+
+
+def describe_power_law(a: float, intra_h, intra_p, inter_h, inter_p) -> str:
+    return (f"Power-law: R = ({a:.6g} / (({intra_h}/{intra_p} + 1) / ({inter_h}/{inter_p} + 1))) * B^(-1)")
+
+
+def summarize_fits(B: np.ndarray,
+                   R: np.ndarray,
+                   intra_h, intra_p, inter_h, inter_p) -> Tuple[Dict[str, float], Dict[str, Tuple[np.ndarray, Callable]]]:
+    """Fit all models, compute MSEs, and print a short summary."""
+    results: Dict[str, Tuple[np.ndarray, Callable]] = {}
+
+    # Linear
+    c_lin, f_lin = fit_poly(B, R, 1)
+    print(describe_poly("Linear", c_lin))
+    # Quadratic
+    c_quad, f_quad = fit_poly(B, R, 2)
+    print(describe_poly("Quadratic", c_quad))
+    # Cubic
+    c_cub, f_cub = fit_poly(B, R, 3)
+    print(describe_poly("Cubic", c_cub))
+    # Power-law
+    pl_model = power_law_factory(intra_h, intra_p, inter_h, inter_p)
+    c_pl, f_pl = fit_power_law(B, R, pl_model)
+    print(describe_power_law(c_pl[0], intra_h, intra_p, inter_h, inter_p))
+    print()
+
+    results["Linear"] = (c_lin, f_lin)
+    results["Quadratic"] = (c_quad, f_quad)
+    results["Cubic"] = (c_cub, f_cub)
+    results["Power-law"] = (c_pl, f_pl)
+
+    errors = {name: mse(R, fn(B)) for name, (_, fn) in results.items()}
+
+    print("Compare MSE:")
+    for name, err in errors.items():
+        print(f"  {name:<9} {err:.6g}")
+    best = min(errors, key=errors.get)
+    print(f"\nBest model: {best} (MSE={errors[best]:.6g})\n")
+
+    return errors, results
+
+
+# ---------- Plotting ----------
+
+def plot_models(B: np.ndarray,
+                R: np.ndarray,
+                fits: Dict[str, Tuple[np.ndarray, Callable]],
+                out_png: str | Path = "model_adjustment.png",
+                out_pdf: str | Path = "model_adjustment.pdf",
+                title: str = "Model adjustment of data",
+                x_label: str = "Inter-node traffic (%)",
+                y_label: str = "Throughput per node (Gbps)") -> None:
+    """Plot original data and each fitted model; save to PNG and PDF."""
+    # Sorting B for smooth curves
+    order = np.argsort(B)
+    B_sorted = B[order]
+    R_sorted = R[order]
+
+    # Common grid for nicer lines
+    xgrid = np.linspace(B_sorted.min(), B_sorted.max(), 400)
+
+    plt.figure(figsize=(12, 6))
+    plt.scatter(B, R, label="Original data")
+    for name, (_, fn) in fits.items():
+        plt.plot(xgrid, fn(xgrid), label=f"{name} fit")
+
+    plt.title(title)
+    plt.xlabel(x_label)
+    plt.ylabel(y_label)
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+
+    plt.savefig(out_pdf, format="pdf", bbox_inches="tight")
+    plt.savefig(out_png, format="png", bbox_inches="tight")
+    print(f"Plots saved as {out_pdf} and {out_png}")
+
+
+# ---------- Main ----------
+
+def main(json_path: str | Path = "data.json") -> None:
+    payload = load_json(json_path)
+    B, R, intra_h, intra_p, inter_h, inter_p, num_nodes = extract_vectors(payload)
+    print_header(intra_h, intra_p, inter_h, inter_p, num_nodes)
+
+    errors, fits = summarize_fits(B, R, intra_h, intra_p, inter_h, inter_p)
+    plot_models(B, R, fits)
+
+
+if __name__ == "__main__":
+    main()
